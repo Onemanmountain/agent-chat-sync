@@ -1,0 +1,19 @@
+# Sample exports & local probe outputs (never commit personal chat logs!)
+samples/
+output/
+*.local.json
+local_config.json
+state.json
+*.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.pb
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db

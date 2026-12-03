@@ -1,0 +1,12 @@
+{
+  "machine": "My-PC-Name",
+  "sync_root": "C:\\Users\\yourname\\Nutstore\\1\\Agents Chats",
+  "state_path": "C:\\Users\\yourname\\.config\\agent-chat-sync\\state.json",
+  "idle_seconds": 1200,
+  "detail": "compact",
+  "enabled_agents": [
+    "antigravity",
+    "codex",
+    "hermes"
+  ]
+}
