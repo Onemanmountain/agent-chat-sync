@@ -17,8 +17,12 @@
 ├── <电脑2>/
 │   ├── CATALOG.jsonl
 │   └── ...
-└── <电脑3>/
-    └── ...
+└── Web-Archive/             # 可选：一次性导入的历史网页对话只读归档
+    ├── CATALOG.jsonl
+    ├── INDEX.md
+    ├── chatgpt/
+    ├── gemini/
+    └── yuanbao/
 ```
 
 ---

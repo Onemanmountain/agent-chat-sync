@@ -21,6 +21,7 @@ agent-chat-sync/
 │   ├── MULTI_MACHINE_SETUP.md     # 多台电脑部署与复用指南
 │   └── AGENT_RETRIEVAL_GUIDE.md   # 智能体跨机检索规范
 ├── scripts/
+│   ├── import_web_archive.py      # 历史网页对话一次性导入器（ChatGPT / Gemini / 元宝）
 │   ├── probe_phase1.py            # 阶段 1 只读解析探针与样本生成器
 │   ├── run_silent.pyw             # 无窗口后台静默运行器（带文件锁与滚动日志）
 │   └── install_windows_task.ps1   # Windows 任务计划程序一键注册脚本
@@ -55,6 +56,9 @@ python -m agent_chat_sync status
 
 # 5. 注册 Windows 后台静默定时任务（登录后触发 + 每 30 分钟重复）
 powershell -ExecutionPolicy Bypass -File scripts\install_windows_task.ps1 -RunNow
+
+# 6. 一次性导入历史网页对话（ChatGPT HTML / Gemini HTML & MD / 元宝 MD，不复制二进制附件）
+python scripts\import_web_archive.py --source-dir "<网页导出目录>" --out-root "<同步根目录>" --machine Web-Archive --detail compact
 ```
 
 更多多机配置说明见 [多台电脑部署指南](docs/MULTI_MACHINE_SETUP.md)。
