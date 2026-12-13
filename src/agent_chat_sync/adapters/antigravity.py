@@ -192,7 +192,12 @@ class AntigravityAdapter(BaseAdapter):
                     if not model and obj.get("model"):
                         model = str(obj["model"])
                     if current_assistant is None:
-                        current_assistant = Turn(role="assistant", timestamp=ts)
+                        current_assistant = Turn(role="assistant", timestamp=ts, end_timestamp=ts)
+                    elif ts is not None:
+                        if current_assistant.timestamp is None:
+                            current_assistant.timestamp = ts
+                        if current_assistant.end_timestamp is None or ts > current_assistant.end_timestamp:
+                            current_assistant.end_timestamp = ts
                     thinking = (obj.get("thinking") or "").strip()
                     if thinking:
                         current_assistant.thinking = (
@@ -217,7 +222,12 @@ class AntigravityAdapter(BaseAdapter):
                         )
                 elif src == "MODEL" and typ == "GENERIC":
                     if current_assistant is None:
-                        current_assistant = Turn(role="assistant", timestamp=ts)
+                        current_assistant = Turn(role="assistant", timestamp=ts, end_timestamp=ts)
+                    elif ts is not None:
+                        if current_assistant.timestamp is None:
+                            current_assistant.timestamp = ts
+                        if current_assistant.end_timestamp is None or ts > current_assistant.end_timestamp:
+                            current_assistant.end_timestamp = ts
                     out_text = (obj.get("content") or "").strip()
                     if out_text:
                         attached = False

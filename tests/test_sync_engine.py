@@ -16,6 +16,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from agent_chat_sync.adapters.antigravity import AntigravityAdapter
 from agent_chat_sync.adapters.base import BaseAdapter
 from agent_chat_sync.adapters.codex import CodexAdapter, summarize_codex_tool
 from agent_chat_sync.adapters.hermes import HermesAdapter
@@ -520,6 +521,170 @@ class TestSyncEngine(unittest.TestCase):
             cat_lines = (sync_root / "TestPC" / "CATALOG.jsonl").read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(cat_lines), 1)
             self.assertEqual(json.loads(cat_lines[0])["session_id"], "keep_1")
+
+    def test_assistant_turn_start_end_timestamp_rendering(self) -> None:
+        t_user = dt.datetime(2026, 12, 5, 23, 58, 0, tzinfo=LOCAL_TZ)
+        t_same = dt.datetime(2026, 12, 5, 14, 1, 2, tzinfo=LOCAL_TZ)
+        t_same_end = dt.datetime(2026, 12, 5, 14, 3, 18, tzinfo=LOCAL_TZ)
+        t_mid_start = dt.datetime(2026, 12, 5, 23, 59, 10, tzinfo=LOCAL_TZ)
+        t_mid_end = dt.datetime(2026, 12, 6, 0, 1, 22, tzinfo=LOCAL_TZ)
+
+        meta = self._make_meta(title="起止时间测试", created_at=t_same, updated_at=t_mid_end)
+        sess = NormalizedSession(
+            meta=meta,
+            turns=[
+                Turn(role="user", timestamp=t_user, end_timestamp=t_same_end, content="用户问题"),
+                Turn(role="assistant", timestamp=t_same, end_timestamp=t_same_end, content="同日跨秒回复"),
+                Turn(role="assistant", timestamp=t_same, end_timestamp=t_same, content="同秒完成回复"),
+                Turn(role="assistant", timestamp=t_mid_start, end_timestamp=t_mid_end, content="跨午夜回复"),
+                Turn(role="assistant", timestamp=None, end_timestamp=None, content="网页历史归档"),
+            ],
+        )
+        md_text, count = render_markdown("TestPC", sess, t_mid_end, detail="compact")
+        self.assertEqual(count, 5)
+        self.assertIn("## 轮次 1 · 用户 (2026-12-05 23:58:00)", md_text)
+        self.assertIn("## 轮次 2 · 智能体 (2026-12-05 14:01:02 - 14:03:18)", md_text)
+        self.assertIn("## 轮次 3 · 智能体 (2026-12-05 14:01:02)", md_text)
+        self.assertIn("## 轮次 4 · 智能体 (2026-12-05 23:59:10 - 2026-12-06 00:01:22)", md_text)
+        self.assertIn("## 轮次 5 · 智能体 (未知时间)", md_text)
+
+    def test_adapters_capture_assistant_end_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Antigravity
+            cid = "agy-ts-1"
+            gdir = root / "gemini"
+            log_path = gdir / "antigravity" / "brain" / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            agy_lines = [
+                {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-05T06:00:00Z", "content": "<USER_REQUEST>开始</USER_REQUEST>"},
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-05T06:00:05Z", "tool_calls": [{"name": "read_file", "args": {"path": "a.py"}}]},
+                {"source": "MODEL", "type": "GENERIC", "created_at": "2026-12-05T06:01:12Z", "content": "ok"},
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-05T06:02:18Z", "content": "完成"},
+            ]
+            log_path.write_text("\n".join(json.dumps(x) for x in agy_lines) + "\n", encoding="utf-8")
+            t_base = dt.datetime(2026, 12, 5, 14, 0, 0, tzinfo=LOCAL_TZ)
+            agy_meta = self._make_meta(agent="antigravity", source="antigravity", sid=cid, created_at=t_base, updated_at=t_base)
+            agy_meta.locator = str(log_path)
+            agy_sess = AntigravityAdapter(gemini_dir=gdir).load_session(agy_meta)
+            assert agy_sess is not None
+            self.assertEqual(len(agy_sess.turns), 2)
+            self.assertEqual(
+                agy_sess.turns[1].timestamp,
+                dt.datetime(2026, 12, 5, 14, 0, 5, tzinfo=LOCAL_TZ),
+            )
+            self.assertEqual(
+                agy_sess.turns[1].end_timestamp,
+                dt.datetime(2026, 12, 5, 14, 2, 18, tzinfo=LOCAL_TZ),
+            )
+
+            # 2. Codex
+            cdir = root / "codex"
+            rollout = cdir / "rollout.jsonl"
+            rollout.parent.mkdir(parents=True, exist_ok=True)
+            codex_lines = [
+                {"timestamp": "2026-12-05T06:10:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "查日志"}]}},
+                {"timestamp": "2026-12-05T06:10:04Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec", "arguments": "{}", "call_id": "c1"}},
+                {"timestamp": "2026-12-05T06:11:30Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "done"}},
+                {"timestamp": "2026-12-05T06:12:45Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "已查完"}]}},
+            ]
+            rollout.write_text("\n".join(json.dumps(x) for x in codex_lines) + "\n", encoding="utf-8")
+            codex_meta = self._make_meta(agent="codex", source="vscode", sid="cdx-ts-1", created_at=t_base, updated_at=t_base)
+            codex_meta.locator = str(rollout)
+            codex_sess = CodexAdapter(codex_dir=cdir).load_session(codex_meta)
+            assert codex_sess is not None
+            self.assertEqual(codex_sess.turns[1].timestamp, dt.datetime(2026, 12, 5, 14, 10, 4, tzinfo=LOCAL_TZ))
+            self.assertEqual(codex_sess.turns[1].end_timestamp, dt.datetime(2026, 12, 5, 14, 12, 45, tzinfo=LOCAL_TZ))
+
+            # 3. Hermes
+            import sqlite3
+            hdir = root / "hermes"
+            hdir.mkdir(parents=True, exist_ok=True)
+            sdb = hdir / "state.db"
+            con = sqlite3.connect(sdb)
+            con.execute(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, tool_name TEXT, reasoning TEXT, reasoning_content TEXT, timestamp REAL, display_order INTEGER)"
+            )
+            con.executemany(
+                "INSERT INTO messages (session_id, role, content, tool_calls, tool_name, timestamp, display_order) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("h-ts-1", "user", "执行检查", None, None, dt.datetime(2026, 12, 5, 6, 20, 0, tzinfo=dt.timezone.utc).timestamp(), 1),
+                    ("h-ts-1", "assistant", "", '[{"id":"t1","function":{"name":"terminal","arguments":"{}"}}]', None, dt.datetime(2026, 12, 5, 6, 20, 3, tzinfo=dt.timezone.utc).timestamp(), 2),
+                    ("h-ts-1", "tool", "ok", None, "terminal", dt.datetime(2026, 12, 5, 6, 20, 40, tzinfo=dt.timezone.utc).timestamp(), 3),
+                    ("h-ts-1", "assistant", "全部通过", None, None, dt.datetime(2026, 12, 5, 6, 21, 55, tzinfo=dt.timezone.utc).timestamp(), 4),
+                ],
+            )
+            con.commit()
+            con.close()
+            hermes_meta = self._make_meta(agent="hermes", source="app", sid="h-ts-1", created_at=t_base, updated_at=t_base)
+            hermes_meta.locator = str(sdb)
+            hermes_sess = HermesAdapter(hermes_dir=hdir).load_session(hermes_meta)
+            assert hermes_sess is not None
+            self.assertEqual(hermes_sess.turns[1].timestamp, dt.datetime(2026, 12, 5, 14, 20, 3, tzinfo=LOCAL_TZ))
+            self.assertEqual(hermes_sess.turns[1].end_timestamp, dt.datetime(2026, 12, 5, 14, 21, 55, tzinfo=LOCAL_TZ))
+
+    def test_targeted_single_session_and_latest_sync_bypass_idle_without_pruning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync_root = root / "sync"
+            state_file = root / "state.json"
+
+            t_old = dt.datetime(2026, 12, 1, 10, 0, 0, tzinfo=LOCAL_TZ)
+            t_active_1 = dt.datetime(2026, 12, 5, 14, 50, 0, tzinfo=LOCAL_TZ)
+            t_active_2 = dt.datetime(2026, 12, 5, 14, 58, 0, tzinfo=LOCAL_TZ)
+
+            a_codex = _FakeAdapter("codex")
+            a_hermes = _FakeAdapter("hermes")
+
+            a_codex.put(
+                self._make_meta(agent="codex", sid="11111111-aaaa-bbbb-cccc-000000000001", title="已归档旧会话", created_at=t_old, updated_at=t_old),
+                [Turn(role="user", timestamp=t_old, content="旧问题")],
+            )
+            a_codex.put(
+                self._make_meta(agent="codex", sid="22222222-aaaa-bbbb-cccc-000000000002", title="刚聊到一半", created_at=t_active_1, updated_at=t_active_1),
+                [Turn(role="user", timestamp=t_active_1, content="进行中提问1")],
+            )
+            a_hermes.put(
+                self._make_meta(agent="hermes", source="app", sid="33333333_hermes_latest", title="最新活跃会话", created_at=t_active_2, updated_at=t_active_2),
+                [Turn(role="user", timestamp=t_active_2, content="最新提问2")],
+            )
+
+            cfg = SyncConfig(machine="TestPC", sync_root=sync_root, state_path=state_file, idle_seconds=1200)
+            engine = SyncEngine(cfg, adapters=[a_codex, a_hermes])
+
+            # Regular sync at 14:59 -> only old session exported, active ones skipped
+            now = dt.datetime(2026, 12, 5, 14, 59, 0, tzinfo=LOCAL_TZ)
+            st_reg = engine.run(now=now)
+            self.assertEqual(st_reg.exported_new, 1)
+            self.assertEqual(st_reg.skipped_active, 2)
+
+            # Targeted --session by prefix: bypasses idle, keeps old session intact
+            st_one = engine.run(now=now, session_filter="22222222")
+            self.assertEqual(st_one.discovered, 1)
+            self.assertEqual(st_one.exported_new, 1)
+            self.assertEqual(st_one.removed, 0)
+            self.assertEqual(len(st_one.synced_sessions), 1)
+            self.assertEqual(st_one.synced_sessions[0]["session_id"], "22222222-aaaa-bbbb-cccc-000000000002")
+
+            old_md = sync_root / "TestPC" / "codex" / "测试项目" / "2026-12-01_已归档旧会话_11111111.md"
+            one_md = sync_root / "TestPC" / "codex" / "测试项目" / "2026-12-05_刚聊到一半_22222222.md"
+            self.assertTrue(old_md.is_file())
+            self.assertTrue(one_md.is_file())
+
+            # Targeted --latest: picks hermes session (14:58), keeps both codex sessions in catalog
+            st_lat = engine.run(now=now, latest_only=True)
+            self.assertEqual(st_lat.exported_new, 1)
+            self.assertEqual(st_lat.removed, 0)
+            self.assertEqual(st_lat.synced_sessions[0]["session_id"], "33333333_hermes_latest")
+
+            cat_rows = [json.loads(ln) for ln in (sync_root / "TestPC" / "CATALOG.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(cat_rows), 3)
+            self.assertEqual(cat_rows[0]["session_id"], "33333333_hermes_latest")
+
+            with self.assertRaises(ValueError):
+                engine.run(now=now, session_filter="nonexistent-id")
+            with self.assertRaises(ValueError):
+                engine.run(now=now, session_filter="2222", latest_only=True)
 
 
 if __name__ == "__main__":

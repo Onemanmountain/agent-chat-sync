@@ -22,6 +22,7 @@ class Turn:
 
     role: str  # "user" | "assistant" | "system_error"
     timestamp: dt.datetime | None
+    end_timestamp: dt.datetime | None = None
     content: str = ""
     thinking: str = ""
     tool_calls: list[ToolInvocation] = field(default_factory=list)
@@ -78,6 +79,7 @@ class SyncStats:
     catalog_updated: bool = False
     duration_seconds: float = 0.0
     by_agent: dict[str, dict[str, int]] = field(default_factory=dict)
+    synced_sessions: list[dict[str, str]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def ensure_agent(self, agent: str) -> dict[str, int]:

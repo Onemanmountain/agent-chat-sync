@@ -175,7 +175,12 @@ class HermesAdapter(BaseAdapter):
                 turns.append(Turn(role="user", timestamp=ts, content=content or ""))
             elif role == "assistant":
                 if pending_assistant is None:
-                    pending_assistant = Turn(role="assistant", timestamp=ts)
+                    pending_assistant = Turn(role="assistant", timestamp=ts, end_timestamp=ts)
+                elif ts is not None:
+                    if pending_assistant.timestamp is None:
+                        pending_assistant.timestamp = ts
+                    if pending_assistant.end_timestamp is None or ts > pending_assistant.end_timestamp:
+                        pending_assistant.end_timestamp = ts
                 think = (reasoning_content or reasoning or "").strip()
                 if think:
                     pending_assistant.thinking = (
@@ -202,7 +207,12 @@ class HermesAdapter(BaseAdapter):
                     )
             elif role == "tool":
                 if pending_assistant is None:
-                    pending_assistant = Turn(role="assistant", timestamp=ts)
+                    pending_assistant = Turn(role="assistant", timestamp=ts, end_timestamp=ts)
+                elif ts is not None:
+                    if pending_assistant.timestamp is None:
+                        pending_assistant.timestamp = ts
+                    if pending_assistant.end_timestamp is None or ts > pending_assistant.end_timestamp:
+                        pending_assistant.end_timestamp = ts
                 out_txt = content or ""
                 matched = False
                 for inv in tool_queue:

@@ -269,7 +269,12 @@ class CodexAdapter(BaseAdapter):
         def ensure_assistant(ts: dt.datetime | None) -> Turn:
             nonlocal pending_assistant
             if pending_assistant is None:
-                pending_assistant = Turn(role="assistant", timestamp=ts)
+                pending_assistant = Turn(role="assistant", timestamp=ts, end_timestamp=ts)
+            elif ts is not None:
+                if pending_assistant.timestamp is None:
+                    pending_assistant.timestamp = ts
+                if pending_assistant.end_timestamp is None or ts > pending_assistant.end_timestamp:
+                    pending_assistant.end_timestamp = ts
             return pending_assistant
 
         for raw_line in iter_rollout_lines(path):
@@ -342,6 +347,8 @@ class CodexAdapter(BaseAdapter):
                 cid = str(payload.get("call_id") or "")
                 if cid and cid in call_map:
                     call_map[cid].output = out
+                    if pending_assistant is not None:
+                        ensure_assistant(ts)
                 elif out.strip():
                     a = ensure_assistant(ts)
                     a.tool_calls.append(ToolInvocation(name="tool_output", output=out))

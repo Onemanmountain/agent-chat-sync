@@ -16,7 +16,23 @@ from .utils import (
     yaml_quote,
 )
 
-RENDERER_VERSION = 2
+RENDERER_VERSION = 3
+
+
+def _format_turn_timestamp(turn: Turn) -> str:
+    """Format turn timestamp, showing start-end range for multi-second assistant turns."""
+    if turn.timestamp is None:
+        return "未知时间"
+    start_str = turn.timestamp.strftime("%Y-%m-%d %H:%M:%S")
+    if turn.role == "assistant" and turn.end_timestamp is not None:
+        end_dt = turn.end_timestamp
+        if end_dt > turn.timestamp:
+            end_full = end_dt.strftime("%Y-%m-%d %H:%M:%S")
+            if end_full != start_str:
+                if end_dt.date() == turn.timestamp.date():
+                    return f"{start_str} - {end_dt.strftime('%H:%M:%S')}"
+                return f"{start_str} - {end_full}"
+    return start_str
 
 
 def build_rel_path(meta: SessionMeta) -> Path:
@@ -87,7 +103,7 @@ def render_markdown(
     ]
 
     for idx, turn in enumerate(visible_turns, start=1):
-        ts_label = turn.timestamp.strftime("%Y-%m-%d %H:%M:%S") if turn.timestamp else "未知时间"
+        ts_label = _format_turn_timestamp(turn)
         if turn.role == "user":
             role_label = "用户"
         elif turn.role == "system_error":

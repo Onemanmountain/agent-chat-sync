@@ -62,7 +62,14 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         )
 
     engine = SyncEngine(cfg)
-    stats = engine.run()
+    try:
+        stats = engine.run(
+            session_filter=args.session,
+            latest_only=bool(args.latest),
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+
     if args.json:
         print(json.dumps(asdict(stats), ensure_ascii=False, indent=2))
     else:
@@ -72,6 +79,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             f"未变跳过={stats.skipped_unchanged}, 耗时={stats.duration_seconds}s, "
             f"错误={len(stats.errors)}"
         )
+        if args.session or args.latest:
+            for item in stats.synced_sessions:
+                print(
+                    f"已同步会话({item['action']}): [{item['agent']}] {item['title']} -> {item['rel_path']}"
+                )
         for err in stats.errors:
             print(f"ERROR: {err}", file=sys.stderr)
     return 1 if stats.errors else 0
@@ -84,10 +96,15 @@ def _cmd_export(args: argparse.Namespace) -> int:
         else ("antigravity", "codex", "hermes")
     )
     adapters = create_default_adapters(enabled=agents)
+    q_low = args.session.lower()
     matches = []
     for adapter in adapters:
         for meta in adapter.list_sessions():
-            if meta.session_id == args.session or meta.session_id.startswith(args.session):
+            if (
+                meta.session_id == args.session
+                or meta.session_id.startswith(args.session)
+                or short_session_id(meta.session_id) == q_low
+            ):
                 matches.append((adapter, meta))
 
     if not matches:
@@ -170,6 +187,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--ignore-idle", action="store_true", help="Export active sessions immediately")
     p_sync.add_argument("--agents", help="Comma-separated agents (antigravity,codex,hermes)")
     p_sync.add_argument("--detail", choices=("compact", "full"), default=None, help="Markdown detail mode")
+    target_grp = p_sync.add_mutually_exclusive_group()
+    target_grp.add_argument(
+        "--session",
+        help="Immediately sync a single session by ID, prefix, or 8-char short ID (bypasses idle threshold)",
+    )
+    target_grp.add_argument(
+        "--latest",
+        action="store_true",
+        help="Immediately sync only the most recently updated session across enabled agents (bypasses idle threshold)",
+    )
     p_sync.add_argument("--json", action="store_true", help="Output stats as JSON")
     p_sync.set_defaults(func=_cmd_sync)
 

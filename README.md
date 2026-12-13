@@ -48,6 +48,13 @@ python -m unittest discover -s tests -v
 # 2. 增量同步（默认 1200 秒静默阈值，compact 模式）
 python -m agent_chat_sync sync --config "$env:USERPROFILE\.config\agent-chat-sync\config.json" --json
 
+# 2a. 立即同步全部活跃会话（绕过 1200 秒静默阈值并更新 CATALOG.jsonl / INDEX.md）
+python -m agent_chat_sync sync --config "$env:USERPROFILE\.config\agent-chat-sync\config.json" --ignore-idle
+
+# 2b. 仅立即同步指定会话（支持完整 session_id、前缀或 8 位短 ID）或最近活跃的 1 条会话
+python -m agent_chat_sync sync --config "$env:USERPROFILE\.config\agent-chat-sync\config.json" --session 01a22afa
+python -m agent_chat_sync sync --config "$env:USERPROFILE\.config\agent-chat-sync\config.json" --latest
+
 # 3. 手动按会话编号（或前缀）单次导出完整版（含思考过程与工具参数/输出）
 python -m agent_chat_sync export --session 01a22afa --detail full --machine Workstation-A
 
