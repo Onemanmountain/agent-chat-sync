@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "agent-chat-sync"
 version = "0.3.1"
 description = "Cross-machine incremental Markdown archiver and sync engine for Codex, Hermes Agent, and Google Antigravity."
 readme = "README.md"
+license = "LicenseRef-MITNC-1.1"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 

@@ -1,5 +1,7 @@
 # agent-chat-sync
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+
 轻量、跨设备、纯 Python 标准库为主的多智能体对话记录增量归档与同步工具，面向 **Codex**、**Hermes Agent** 与 **Google Antigravity**。
 
 ## 设计目标
@@ -75,3 +77,7 @@ python scripts\import_web_archive.py --source-dir "<网页导出目录>" --out-r
 1. **阶段 1（已完成）**：三源只读解析探针与数据契约冻结（[docs/SPEC.md](docs/SPEC.md)）。
 2. **阶段 2（已完成）**：模块化增量同步引擎开发与本地测试目录端到端验证。
 3. **阶段 3（已完成本机投产）**：坚果云真实目录接入、Windows 任务计划程序静默自动化与多机部署体系搭建。
+
+## 许可证
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`，源码可用许可）。
