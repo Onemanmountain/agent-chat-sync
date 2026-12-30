@@ -179,7 +179,7 @@ model: "gpt-5"
    - 过滤：默认排除 `parent_conversation_id` 非空的子代理会话，仅同步主会话；跳过缺失正文文件的空/损坏会话。
 2. **Codex**
    - 主目录表与线程状态：`~/.codex/state_*.sqlite`（优先选用最高版本号如 `state_5.sqlite`）的 `threads` 与 `projects` 表。
-   - 项目映射：合并 `~/.codex/.codex-global-state.json` 的 `local-projects` / `thread-project-assignments` 与 `state_*.sqlite` 的 `projects` 表，按 `thread-project-assignments[thread_id]` -> `threads.project_id` 解析逻辑项目名。
+   - 项目映射：优先读取 `~/.codex/.codex-global-state.sqlite`（`settings` 表 `scope='global'`），旧版缺失该库时回退 `~/.codex/.codex-global-state.json`，结合 `state_*.sqlite` 的 `projects` 表及 `app-server-project-id-by-legacy-project-id-by-host` 映射，按 `threads.project_id` / `thread-project-assignments[thread_id]` 解析逻辑项目名。
    - 辅助云端目录对照：只读 `~/.codex/sqlite/codex.db` 的 `local_thread_catalog`；本地无 rollout 记录文件的纯云端 `chatgpt` 条目直接跳过不导出。
    - 会话正文：支持读取 `.jsonl` 与 Zstandard 压缩的 `.jsonl.zst`（解压策略：`compression.zstd` -> `zstandard` -> `zstd` CLI）。
    - 工具调用解包：按载荷语义分层解包 Codex 外层封装工具：

@@ -686,6 +686,137 @@ class TestSyncEngine(unittest.TestCase):
             with self.assertRaises(ValueError):
                 engine.run(now=now, session_filter="2222", latest_only=True)
 
+    def test_codex_reads_sqlite_global_state_over_stale_json_and_legacy_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Case 1: Modern Codex with both .codex-global-state.sqlite and frozen .codex-global-state.json
+            cdir = root / "codex_modern"
+            cdir.mkdir(parents=True, exist_ok=True)
+            rollout_new = cdir / "r_new.jsonl"
+            rollout_removed = cdir / "r_removed.jsonl"
+            rollout_new.write_text('{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}\n', encoding="utf-8")
+            rollout_removed.write_text('{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"old"}]}}\n', encoding="utf-8")
+
+            # Frozen legacy JSON lacks new project/thread, and still holds a removed assignment
+            (cdir / ".codex-global-state.json").write_text(
+                json.dumps(
+                    {
+                        "local-projects": {
+                            "legacy-old": {"id": "legacy-old", "name": "过期项目"},
+                        },
+                        "thread-project-assignments": {
+                            "tid-removed": {"projectKind": "local", "projectId": "legacy-old"},
+                        },
+                        "projectless-thread-ids": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            # Live SQLite global state has new project and removed tid-removed from assignments
+            gs_con = sqlite3.connect(cdir / ".codex-global-state.sqlite")
+            gs_con.execute("CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL)")
+            gs_con.executemany(
+                "INSERT INTO settings (scope, key, value) VALUES (?, ?, ?)",
+                [
+                    (
+                        "global",
+                        "local-projects",
+                        json.dumps({"legacy-10": {"id": "legacy-10", "name": "10-旧名"}}, ensure_ascii=False),
+                    ),
+                    (
+                        "global",
+                        "thread-project-assignments",
+                        json.dumps({"tid-new": {"projectKind": "local", "projectId": "legacy-10"}}),
+                    ),
+                    ("global", "projectless-thread-ids", json.dumps(["tid-removed"])),
+                    (
+                        "global",
+                        "app-server-project-id-by-legacy-project-id-by-host",
+                        json.dumps({"local:host": {"legacy-10": "app-proj-10"}}),
+                    ),
+                ],
+            )
+            gs_con.commit()
+            gs_con.close()
+
+            # state_5.sqlite has threads.project_id = NULL and authoritative project name in projects table
+            st_con = sqlite3.connect(cdir / "state_5.sqlite")
+            st_con.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT)")
+            st_con.execute("INSERT INTO projects (id, name, metadata) VALUES (?, ?, ?)", ("app-proj-10", "10-录音转写", "{}"))
+            st_con.execute(
+                """
+                CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT,
+                    created_at_ms INTEGER,
+                    updated_at_ms INTEGER,
+                    source TEXT,
+                    cwd TEXT,
+                    title TEXT,
+                    name TEXT,
+                    model TEXT,
+                    project_id TEXT,
+                    attached_thread_parent_id TEXT
+                )
+                """
+            )
+            now_ms = int(dt.datetime(2026, 12, 30, 14, 0, 0, tzinfo=LOCAL_TZ).timestamp() * 1000)
+            st_con.executemany(
+                "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("tid-new", str(rollout_new), now_ms, now_ms, "vscode", r"C:\work\10", "t1", "新项目会话", "gpt-6", None, None),
+                    ("tid-removed", str(rollout_removed), now_ms, now_ms - 1000, "vscode", r"C:\work\old", "t2", "已移出项目会话", "gpt-6", None, None),
+                ],
+            )
+            st_con.commit()
+            st_con.close()
+
+            metas = {m.session_id: m for m in CodexAdapter(codex_dir=cdir).list_sessions()}
+            self.assertEqual(metas["tid-new"].project, "10-录音转写")
+            self.assertEqual(metas["tid-new"].project_id, "legacy-10")
+            # Must NOT resurrect stale assignment from frozen JSON
+            self.assertEqual(metas["tid-removed"].project, "")
+            self.assertEqual(metas["tid-removed"].project_id, "")
+
+            # Case 2: Legacy Codex without .codex-global-state.sqlite falls back to .codex-global-state.json
+            cdir_old = root / "codex_legacy"
+            cdir_old.mkdir(parents=True, exist_ok=True)
+            rollout_leg = cdir_old / "r_leg.jsonl"
+            rollout_leg.write_text('{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"legacy"}]}}\n', encoding="utf-8")
+            (cdir_old / ".codex-global-state.json").write_text(
+                json.dumps(
+                    {
+                        "local-projects": {"lp-1": {"id": "lp-1", "name": "旧版JSON项目"}},
+                        "thread-project-assignments": {"tid-leg": {"projectKind": "local", "projectId": "lp-1"}},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            st_old = sqlite3.connect(cdir_old / "state_5.sqlite")
+            st_old.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT)")
+            st_old.execute(
+                """
+                CREATE TABLE threads (
+                    id TEXT PRIMARY KEY, rollout_path TEXT, created_at_ms INTEGER, updated_at_ms INTEGER,
+                    source TEXT, cwd TEXT, title TEXT, name TEXT, model TEXT, project_id TEXT, attached_thread_parent_id TEXT
+                )
+                """
+            )
+            st_old.execute(
+                "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("tid-leg", str(rollout_leg), now_ms, now_ms, "vscode", r"C:\work\leg", "tl", "旧版会话", "gpt-5", None, None),
+            )
+            st_old.commit()
+            st_old.close()
+
+            leg_metas = CodexAdapter(codex_dir=cdir_old).list_sessions()
+            self.assertEqual(len(leg_metas), 1)
+            self.assertEqual(leg_metas[0].project, "旧版JSON项目")
+
 
 if __name__ == "__main__":
     unittest.main()

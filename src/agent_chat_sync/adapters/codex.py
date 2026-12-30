@@ -102,9 +102,15 @@ def _is_subagent_source(src_str: str) -> bool:
 
 
 class CodexAdapter(BaseAdapter):
-    """Read-only adapter for `~/.codex` (`state_*.sqlite` + `.codex-global-state.json`)."""
+    """Read-only adapter for `~/.codex` (`state_*.sqlite` + `.codex-global-state.sqlite`/`.json`)."""
 
     name = "codex"
+    _GLOBAL_STATE_KEYS = (
+        "local-projects",
+        "thread-project-assignments",
+        "projectless-thread-ids",
+        "app-server-project-id-by-legacy-project-id-by-host",
+    )
 
     def __init__(self, codex_dir: Path | None = None) -> None:
         self.codex_dir = codex_dir or (Path.home() / ".codex")
@@ -122,24 +128,68 @@ class CodexAdapter(BaseAdapter):
         candidates.sort(key=lambda x: x[0], reverse=True)
         return candidates[0][1]
 
+    def _load_global_state(self) -> dict[str, Any]:
+        """Load Codex global state, preferring `.codex-global-state.sqlite` over legacy `.json`."""
+        gs_db = self.codex_dir / ".codex-global-state.sqlite"
+        if gs_db.is_file():
+            con = None
+            try:
+                con = ro_connect(gs_db)
+                placeholders = ", ".join("?" for _ in self._GLOBAL_STATE_KEYS)
+                rows = con.execute(
+                    f"SELECT key, value FROM settings WHERE scope = 'global' AND key IN ({placeholders})",
+                    self._GLOBAL_STATE_KEYS,
+                ).fetchall()
+                if rows:
+                    gs: dict[str, Any] = {}
+                    for k, raw_val in rows:
+                        if isinstance(raw_val, str):
+                            try:
+                                gs[str(k)] = json.loads(raw_val)
+                            except json.JSONDecodeError:
+                                gs[str(k)] = raw_val
+                        else:
+                            gs[str(k)] = raw_val
+                    return gs
+            except Exception:
+                pass
+            finally:
+                if con is not None:
+                    con.close()
+
+        gs_path = self.codex_dir / ".codex-global-state.json"
+        if gs_path.is_file():
+            try:
+                data = json.loads(gs_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {}
+
     def _build_project_maps(
         self, state_db: Path | None
     ) -> tuple[dict[str, str], dict[str, str], set[str]]:
         id_to_name: dict[str, str] = {}
         thread_to_pid: dict[str, str] = {}
         projectless_ids: set[str] = set()
+        legacy_to_app: dict[str, str] = {}
 
-        gs_path = self.codex_dir / ".codex-global-state.json"
-        if gs_path.is_file():
-            gs = json.loads(gs_path.read_text(encoding="utf-8"))
-            for pid, pinfo in (gs.get("local-projects") or {}).items():
-                if isinstance(pinfo, dict) and pinfo.get("name"):
-                    id_to_name[pid] = str(pinfo["name"])
-            for tid, assign in (gs.get("thread-project-assignments") or {}).items():
-                if isinstance(assign, dict) and assign.get("projectId"):
-                    thread_to_pid[tid] = str(assign["projectId"])
-            projectless_ids = set(gs.get("projectless-thread-ids") or [])
+        gs = self._load_global_state()
+        for pid, pinfo in (gs.get("local-projects") or {}).items():
+            if isinstance(pinfo, dict) and pinfo.get("name"):
+                id_to_name[str(pid)] = str(pinfo["name"])
+        for tid, assign in (gs.get("thread-project-assignments") or {}).items():
+            if isinstance(assign, dict) and assign.get("projectId"):
+                thread_to_pid[str(tid)] = str(assign["projectId"])
+        projectless_ids = {str(x) for x in (gs.get("projectless-thread-ids") or [])}
+        for host_map in (gs.get("app-server-project-id-by-legacy-project-id-by-host") or {}).values():
+            if isinstance(host_map, dict):
+                for legacy_pid, app_pid in host_map.items():
+                    if legacy_pid and app_pid:
+                        legacy_to_app[str(legacy_pid)] = str(app_pid)
 
+        db_id_to_name: dict[str, str] = {}
         if state_db and state_db.is_file():
             con = ro_connect(state_db)
             try:
@@ -147,22 +197,29 @@ class CodexAdapter(BaseAdapter):
                     "SELECT id, name, metadata FROM projects"
                 ).fetchall():
                     if name:
-                        id_to_name[pid] = name
+                        id_to_name[str(pid)] = str(name)
+                        db_id_to_name[str(pid)] = str(name)
                     if meta_json:
                         try:
                             meta = json.loads(meta_json)
                             local_pid = meta.get("codex.localProjectId")
                             if local_pid and name:
-                                id_to_name[str(local_pid)] = name
+                                id_to_name[str(local_pid)] = str(name)
                             backing = meta.get("codex.chatGptBacking")
                             if isinstance(backing, str):
                                 b_obj = json.loads(backing)
                                 if b_obj.get("projectId") and name:
-                                    id_to_name[str(b_obj["projectId"])] = name
+                                    id_to_name[str(b_obj["projectId"])] = str(name)
                         except Exception:
                             pass
             finally:
                 con.close()
+
+        for legacy_pid, app_pid in legacy_to_app.items():
+            if app_pid in db_id_to_name:
+                id_to_name[legacy_pid] = db_id_to_name[app_pid]
+            elif legacy_pid in id_to_name and app_pid not in id_to_name:
+                id_to_name[app_pid] = id_to_name[legacy_pid]
 
         return id_to_name, thread_to_pid, projectless_ids
 
@@ -218,9 +275,12 @@ class CodexAdapter(BaseAdapter):
             if rpath is None:
                 continue
 
-            pid = thread_to_pid.get(tid) or (db_pid or "")
-            if tid in projectless_ids and tid not in thread_to_pid:
-                pid = ""
+            if db_pid and str(db_pid) in id_to_name:
+                pid = str(db_pid)
+            else:
+                pid = thread_to_pid.get(tid) or (str(db_pid) if db_pid else "")
+                if tid in projectless_ids and tid not in thread_to_pid:
+                    pid = ""
             proj_name = id_to_name.get(pid, "") if pid else ""
 
             created_at = parse_timestamp(created_ms) or dt.datetime.now(LOCAL_TZ)
